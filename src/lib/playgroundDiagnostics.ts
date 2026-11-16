@@ -1,6 +1,7 @@
-import { StateEffect, StateField, type Extension } from '@codemirror/state'
+import { StateEffect, StateField, type Extension, type Text } from '@codemirror/state'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { type EditorView } from '@codemirror/view'
+
 import {
     linter,
     setDiagnostics,
@@ -29,6 +30,21 @@ const runtimeErrorsField = StateField.define<readonly PlaygroundEditorError[]>({
     },
 })
 
+function isJsxCommentOnly(doc: Text, from: number, to: number): boolean {
+    const before = doc.sliceString(Math.max(0, from - 2000), from)
+    const after = doc.sliceString(to, Math.min(doc.length, to + 200))
+
+    // Prima: "{" + solo spazi/commenti a blocco. Dopo: spazi + "}".
+    // Caso A: errore a larghezza zero prima di "}".
+    const emptyBefore = /\{\s*(?:\/\*(?:(?!\*\/)[\s\S])*\*\/\s*)+$/
+    if (emptyBefore.test(before) && /^\s*\}/.test(after)) return true
+
+    // Caso B: il nodo di errore copre proprio la "}".
+    if (doc.sliceString(from, to).trim() === '}' && emptyBefore.test(before)) return true
+
+    return false
+}
+
 function syntaxDiagnostics(view: EditorView): Diagnostic[] {
     const diagnostics: Diagnostic[] = []
     const { doc } = view.state
@@ -39,6 +55,9 @@ function syntaxDiagnostics(view: EditorView): Diagnostic[] {
     tree.iterate({
         enter(node) {
             if (!node.type.isError) return
+
+            // {/* commento */}: non è un errore di sintassi.
+            if (isJsxCommentOnly(doc, node.from, node.to)) return
 
             const from = Math.min(node.from, doc.length)
             const to = Math.min(Math.max(node.to, from + 1), doc.length)

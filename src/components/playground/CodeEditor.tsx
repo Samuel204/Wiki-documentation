@@ -117,7 +117,7 @@ export function CodeEditor({
                 )
             },
         )
-
+        
         const state = EditorState.create({
             doc: initialValueRef.current,
             extensions: [
