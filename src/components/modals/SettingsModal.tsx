@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { GithubSettings } from '../../types/wiki'
-import { getPublicGistId } from '../../lib/storage'
 import { isCryptoAvailable } from '../../lib/crypto'
-import { CloseIcon, VisibilityIcon } from '../icons'
+import {CloseIcon, VisibilityIcon} from '../icons'
 
 
 interface SettingsModalProps {
@@ -27,7 +26,7 @@ function messageOf(err: unknown): string {
 export function SettingsModal({ settings, lastError, onClose, onConnect, onCreateGist, onReset }: SettingsModalProps) {
     // Il token salvato non viene mai mostrato: campo vuoto = mantieni quello esistente.
     const [token, setToken] = useState('')
-    const [gistId, setGistId] = useState(settings.gistId)
+    const [gistId, setGistId] = useState('')
     const [showToken, setShowToken] = useState(false)
     const [busy, setBusy] = useState<'save' | 'create' | null>(null)
     const [message, setMessage] = useState<StatusMessage | null>(
@@ -37,7 +36,6 @@ export function SettingsModal({ settings, lastError, onClose, onConnect, onCreat
     const tokenRef = useRef<HTMLInputElement>(null)
     const closeTimerRef = useRef<number | undefined>(undefined)
 
-    const publicGistId = getPublicGistId()
     const hasSavedToken = Boolean(settings.githubToken)
     const hasCredentials = hasSavedToken || Boolean(settings.gistId)
     const cryptoAvailable = isCryptoAvailable()
@@ -80,8 +78,8 @@ export function SettingsModal({ settings, lastError, onClose, onConnect, onCreat
         setMessage({ kind: 'info', text: 'Creazione nuovo Gist in corso...' })
 
         try {
-            const newId = await onCreateGist(token)
-            setGistId(newId)
+            await onCreateGist(token)
+            setGistId('')
             setToken('')
             setMessage({ kind: 'ok', text: 'Gist creato e collegato con lo stato corrente!' })
         } catch (err) {
@@ -162,13 +160,11 @@ export function SettingsModal({ settings, lastError, onClose, onConnect, onCreat
                             value={gistId}
                             autoComplete="off"
                             spellCheck={false}
-                            placeholder={publicGistId ? `${publicGistId} (predefinito)` : 'generato automaticamente...'}
+                            placeholder={settings.gistId ? 'collegato — lascia vuoto per mantenerlo' : 'generato automaticamente...'}
                             onChange={(event) => setGistId(event.target.value)}
                         />
-                        {publicGistId && (
-                            <span className="settings-hint">Lascia vuoto per usare il Gist predefinito.</span>
-                        )}
                     </label>
+
 
                     {!cryptoAvailable && (
                         <p className="settings-warning">

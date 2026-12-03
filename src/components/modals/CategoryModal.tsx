@@ -1,4 +1,3 @@
-// src/components/modals/CategoryModal.tsx
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 interface CategoryModalProps {
