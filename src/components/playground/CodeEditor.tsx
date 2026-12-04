@@ -17,7 +17,7 @@ import {
     historyKeymap,
     indentWithTab,
 } from '@codemirror/commands'
-import { javascript } from '@codemirror/lang-javascript'
+import { javascript, tsxLanguage } from '@codemirror/lang-javascript'
 import { oneDark } from '@codemirror/theme-one-dark'
 import {
     autocompletion,
@@ -36,7 +36,7 @@ import {
     setPlaygroundRuntimeErrors,
     type PlaygroundEditorError,
 } from '../../lib/playgroundDiagnostics'
-import { pgCompletionSource } from './editorCompletition'
+import { pgScopeCompletion } from './editorScopeCompletion'
 import { createGhostText } from './editorGhostText'
 import { editorTheme } from './editorTheme'
 
@@ -129,6 +129,7 @@ export function CodeEditor({
                     jsx: true,
                     typescript: true,
                 }),
+                tsxLanguage.data.of({ autocomplete: pgScopeCompletion }),
                 syntaxHighlighting(defaultHighlightStyle, {
                     fallback: true,
                 }),
@@ -141,14 +142,11 @@ export function CodeEditor({
                 keymap.of(historyKeymap),
 
                 autocompletion({
-                    override: [pgCompletionSource],
                     activateOnTyping: true,
                     maxRenderedOptions: 12,
                     defaultKeymap: false,
                 }),
 
-                // Tab è gestito dall'estensione ghost text.
-                // Frecce ed Enter mantengono il comportamento standard.
                 keymap.of(
                     completionKeymap.filter(
                         (binding) => binding.key !== 'Tab',

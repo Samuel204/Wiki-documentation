@@ -12,8 +12,6 @@ import {
     completionStatus,
     selectedCompletion,
 } from '@codemirror/autocomplete'
-import { findGhostSuffix } from '../../lib/playgroundHints'
-import { getDocumentIdentifiers } from './editorCompletition'
 
 class GhostWidget extends WidgetType {
     readonly text: string
@@ -114,20 +112,10 @@ function makeGhostPlugin() {
                     return
                 }
 
-                const status = completionStatus(state)
-                let suffix: string | null = null
+                const suffix = completionStatus(state) === 'active'
+                    ? suffixFromPopup(state, beforeCursor)
+                    : null
 
-                if (status === 'active') {
-                    // Il ghost segue il suggerimento selezionato nel popup.
-                    suffix = suffixFromPopup(state, beforeCursor)
-                } else if (status === null) {
-                    suffix = findGhostSuffix(
-                        beforeCursor,
-                        getDocumentIdentifiers(state),
-                    )
-                }
-
-                // Durante il caricamento del popup il ghost resta nascosto.
                 if (!suffix) {
                     return
                 }
