@@ -409,9 +409,15 @@ export function buildPreviewDocument(
       ? '\\nPrima dichiarazione: ' + related.fileName + ':' + related.line + ':' + related.col
       : '';
 
+    // Nell'overlay nasconde i frame interni di React/Babel caricati dal CDN.
+    var visible = String(message)
+      .split('\\n')
+      .filter(function(line){ return line.indexOf('cdnjs.cloudflare.com') < 0; })
+      .join('\\n');
+
     var overlay = document.getElementById('err-overlay');
     overlay.style.display = 'block';
-    overlay.textContent = 'Errore' + where + ':\\n' + message + origin;
+    overlay.textContent = 'Errore' + where + ':\\n' + visible + origin;
 
     send(Object.assign({
       type: 'error',
