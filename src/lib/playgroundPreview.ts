@@ -122,9 +122,9 @@ export function buildPreviewDocument(
   body{margin:0;font-family:sans-serif;color:#e6edf3;background:#0d1117;}
   #err-overlay{position:fixed;inset:0;background:#2a1214;color:#ff9b93;padding:16px;font-family:monospace;font-size:12px;white-space:pre-wrap;overflow:auto;display:none;}
 </style>
-<script src="${REACT_CDN}"></script>
-<script src="${REACT_DOM_CDN}"></script>
-<script src="${BABEL_CDN}"></script>
+<script src="${REACT_CDN}" crossorigin="anonymous"></script>
+<script src="${REACT_DOM_CDN}" crossorigin="anonymous"></script>
+<script src="${BABEL_CDN}" crossorigin="anonymous"></script>
 </head>
 <body>
 <div id="root"></div>
@@ -135,18 +135,30 @@ export function buildPreviewDocument(
   var files = ${toScriptString(ranges)};
   var code = ${toScriptString(fullCode)};
   var generatedMap = null;
+  var lastLoggedError = null;
 
   function send(payload){
-    parent.postMessage(Object.assign({
-      __pg: true,
-      runToken: runToken
-    }, payload), '*');
-  }
+        parent.postMessage(Object.assign({
+          __pg: true,
+          runToken: runToken
+        }, payload), '*');
+      }
 
-  function serialize(args){
-    return Array.prototype.map.call(args, function(value){
-      if(typeof value === 'string') return value;
-      if(value instanceof Error) return value.stack || value.message;
+      // Safari/Firefox non includono "Nome: messaggio" in error.stack.
+      function describeError(error){
+        if(!(error instanceof Error)) return String(error);
+
+        var head = (error.name || 'Error') + ': ' + error.message;
+        var stack = typeof error.stack === 'string' ? error.stack : '';
+
+        if(!stack) return head;
+        return stack.indexOf(error.message) >= 0 ? stack : head + '\\n' + stack;
+      }
+
+      function serialize(args){
+        return Array.prototype.map.call(args, function(value){
+          if(typeof value === 'string') return value;
+          if(value instanceof Error) return describeError(value);
 
       try {
         var json = JSON.stringify(value);
@@ -161,6 +173,13 @@ export function buildPreviewDocument(
     var original = console[level];
 
     console[level] = function(){
+      if(level === 'error'){
+        // React logga qui l'errore reale prima di rilanciarlo dal CDN.
+        for(var i = 0; i < arguments.length; i++){
+          if(arguments[i] instanceof Error) lastLoggedError = arguments[i];
+        }
+      }
+
       send({
         type: level === 'error' || level === 'warn' ? 'error' : 'log',
         phase: 'console',
@@ -265,7 +284,8 @@ export function buildPreviewDocument(
 
     if(match){
       // La prima riga appartiene alla funzione wrapper aggiunta sotto.
-      return mappedPosition(Number(match[1]) - 1, Number(match[2]));
+      var fromStack = mappedPosition(Number(match[1]) - 1, Number(match[2]));
+      if(fromStack) return fromStack;
     }
 
     if(
@@ -274,7 +294,58 @@ export function buildPreviewDocument(
       && Number.isInteger(line)
       && Number.isInteger(col)
     ){
-      return mappedPosition(line - 1, col);
+      var fromEvent = mappedPosition(line - 1, col);
+      if(fromEvent) return fromEvent;
+    }
+
+    // Fallback (es. Safari ignora sourceURL): per i ReferenceError
+    // cerca nel sorgente il primo uso dell'identificatore non dichiarato.
+    return undeclaredIdentifierPosition(error);
+  }
+
+  function undeclaredIdentifierPosition(error){
+    if(!error || error.name !== 'ReferenceError') return null;
+
+    var found = /Can't find variable: ([\\w$]+)/.exec(error.message)
+      || /^([\\w$]+) is not defined/.exec(error.message);
+    if(!found) return null;
+
+    var name = found[1];
+
+    try {
+      var ast = Babel.packages.parser.parse(code, {
+        sourceType: 'module',
+        plugins: ['jsx'],
+        errorRecovery: true
+      });
+      var traverse = Babel.packages.traverse.default || Babel.packages.traverse;
+      var loc = null;
+
+      traverse(ast, {
+        Identifier: function(path){
+          if(
+            !loc
+            && path.node.name === name
+            && path.isReferencedIdentifier()
+            && !path.scope.hasBinding(name)
+          ){
+            loc = path.node.loc.start;
+            path.stop();
+          }
+        }
+      });
+
+      if(loc) return originalFilePosition(loc.line, loc.column + 1);
+    } catch(lookupError) {
+      // Ripiega sulla ricerca testuale.
+    }
+
+    var lines = code.split('\\n');
+    var pattern = new RegExp('(^|[^\\\\w$.])' + name.replace(/\\$/g, '\\\\$') + '(?![\\\\w$])');
+
+    for(var i = 0; i < lines.length; i++){
+      var hit = pattern.exec(lines[i]);
+      if(hit) return originalFilePosition(i + 1, hit.index + hit[1].length + 1);
     }
 
     return null;
@@ -350,12 +421,16 @@ export function buildPreviewDocument(
   }
 
   window.addEventListener('error', function(event){
+    // "Script error." = errore oscurato dal browser: usa quello loggato da React.
+    var error = event.error || lastLoggedError;
+    lastLoggedError = null;
+
     showError(
-      event.error && event.error.stack
-        ? event.error.stack
+      error
+        ? describeError(error)
         : event.message || 'Errore di esecuzione',
       'runtime',
-      runtimePosition(event.error, event.filename, event.lineno, event.colno)
+      runtimePosition(error, event.filename, event.lineno, event.colno)
     );
     event.preventDefault();
   });
@@ -364,9 +439,7 @@ export function buildPreviewDocument(
     var reason = event.reason;
 
     showError(
-      'Promise non gestita: ' + (
-        reason && reason.stack ? reason.stack : String(reason)
-      ),
+      'Promise non gestita: ' + describeError(reason),
       'runtime',
       runtimePosition(reason, null, null, null)
     );
