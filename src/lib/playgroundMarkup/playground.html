@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="it">
+<head>
+    <meta charset="utf-8">
+    <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com; style-src 'unsafe-inline'; img-src * data:; connect-src https://cdnjs.cloudflare.com;"
+    >
+    <title>Anteprima del playground</title>
+    <style>
+        body {
+            margin: 0;
+            font-family: sans-serif;
+            color: #e6edf3;
+            background: #0d1117;
+        }
+
+        #err-overlay {
+            position: fixed;
+            inset: 0;
+            padding: 16px;
+            overflow: auto;
+            display: none;
+            color: #ff9b93;
+            background: #2a1214;
+            font: 12px monospace;
+            white-space: pre-wrap;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.0/babel.min.js" crossorigin="anonymous"></script>
+</head>
+<body>
+<div id="root"></div>
+<div id="err-overlay"></div>
+
+<script id="playground-input" type="application/json">__PLAYGROUND_INPUT__</script>
+<script>__PLAYGROUND_RUNTIME__</script>
+</body>
+</html>
