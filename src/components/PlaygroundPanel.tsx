@@ -242,6 +242,7 @@ export function PlaygroundPanel({ code, extraFiles, onChange, onExtraFilesChange
                 fileName,
                 line,
                 col,
+                related,
             } = event.data
 
             if (type !== 'error') {
@@ -252,8 +253,13 @@ export function PlaygroundPanel({ code, extraFiles, onChange, onExtraFilesChange
             const where = line != null
                 ? ` [${fileName ?? 'file'}:${line}${col != null ? `:${col}` : ''}]`
                 : ''
+            const relatedLocation = related
+                ? `${related.fileName}:${related.line}:${related.col}`
+                : null
 
-            appendLog('error', `✖ ${message}${where}`)
+            appendLog('error', `✖ ${message}${where}${
+                relatedLocation ? ` — Prima dichiarazione: ${relatedLocation}` : ''
+            }`)
 
             // console.error / console.warn non sono necessariamente eccezioni.
             if (phase !== 'runtime' && phase !== 'syntax') return
@@ -280,10 +286,36 @@ export function PlaygroundPanel({ code, extraFiles, onChange, onExtraFilesChange
 
             if (!editor) return
 
-            editor.setRuntimeErrors([{ line, col, message }])
+            const editorMessage = relatedLocation
+                ? `${message}\nPrima dichiarazione: ${relatedLocation}.`
+                : /Identifier '.+' has already been declared/.test(message)
+                    ? `${message}\nI file del playground condividono lo stesso scope.`
+                    : message
 
-            // Apre il file interessato senza spostare il cursore mentre scrivi.
-            setActiveTabId(fileId)
+            const primary = { line, col, message: editorMessage }
+
+            if (related) {
+                const first = {
+                    line: related.line,
+                    col: related.col,
+                    message: `Prima dichiarazione. Duplicato in ${fileName ?? 'file'}:${line}${col != null ? `:${col}` : ''}.`,
+                }
+
+                if (related.fileId === fileId) {
+                    editor.setRuntimeErrors([primary, first])
+                } else {
+                    const relatedEditor = related.fileId === null
+                        ? editorRef.current
+                        : extraEditorsRef.current.get(related.fileId)
+
+                    editor.setRuntimeErrors([primary])
+                    relatedEditor?.setRuntimeErrors([first])
+                }
+            } else {
+                editor.setRuntimeErrors([primary])
+            }
+
+            setActiveTabId((current) => current === related?.fileId ? current : fileId)
         }
 
         window.addEventListener('message', handleMessage)

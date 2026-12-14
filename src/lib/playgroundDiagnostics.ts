@@ -9,7 +9,6 @@ import {
 } from '@codemirror/lint'
 
 export interface PlaygroundEditorError {
-    /** Riga e colonna sono entrambe 1-based. */
     line: number
     col?: number | null
     message: string
@@ -82,7 +81,6 @@ function runtimeDiagnostics(
     const { doc } = view.state
 
     return errors.flatMap((error): Diagnostic[] => {
-        // Non attribuire un errore a una riga arbitraria se la posizione non è valida.
         if (!Number.isInteger(error.line) || error.line < 1 || error.line > doc.lines) {
             return []
         }
@@ -91,9 +89,15 @@ function runtimeDiagnostics(
         const offset = error.col == null ? 0 : Math.max(0, error.col - 1)
         const from = Math.min(line.from + offset, line.to)
 
+        // Estende la sottolineatura all'intero identificatore/parola.
+        const word = /^[\p{L}\p{N}_$]+/u.exec(doc.sliceString(from, line.to))
+        const to = word
+            ? from + word[0].length
+            : Math.min(from + 1, line.to)
+
         return [{
             from,
-            to: Math.min(from + 1, line.to),
+            to,
             severity: 'error',
             source: 'Esecuzione',
             message: error.message,

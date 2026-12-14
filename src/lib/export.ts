@@ -3,10 +3,6 @@ import type { WikiFile } from '../types/wiki'
 // Converte le stringhe in byte UTF-8 (serve per scrivere lo zip).
 const ENCODER = new TextEncoder()
 
-/* =====================================================================
- * UTILITY
- * ===================================================================== */
-
 /** Rende un titolo utilizzabile come nome di file/cartella. */
 function sanitizeFilename(value: string): string {
     return (
@@ -160,10 +156,6 @@ function buildZip(entries: ZipEntry[]): Blob {
 
     return new Blob([...parts, ...central, end], { type: 'application/zip' })
 }
-
-/* =====================================================================
- * EXPORT DI TUTTI I FILE
- * ===================================================================== */
 
 /**
  * Esporta TUTTI i file in un unico .zip:

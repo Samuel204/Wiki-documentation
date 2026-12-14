@@ -1,6 +1,13 @@
 const REACT_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js'
 const REACT_DOM_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js'
-const BABEL_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js'
+const BABEL_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.0/babel.min.js'
+
+interface PlaygroundSourcePosition {
+    fileId: string | null
+    fileName: string
+    line: number
+    col: number
+}
 
 export interface PlaygroundMessage {
     __pg: true
@@ -13,15 +20,28 @@ export interface PlaygroundMessage {
     fileName?: string
     line?: number | null
     col?: number | null
+    related?: PlaygroundSourcePosition
+}
+
+function isPositiveInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isInteger(value) && value >= 1
+}
+
+function isSourcePosition(data: unknown): data is PlaygroundSourcePosition {
+    if (typeof data !== 'object' || data === null) return false
+
+    const position = data as Record<string, unknown>
+
+    return (position.fileId === null || typeof position.fileId === 'string')
+        && typeof position.fileName === 'string'
+        && isPositiveInteger(position.line)
+        && isPositiveInteger(position.col)
 }
 
 export function isPlaygroundMessage(data: unknown): data is PlaygroundMessage {
     if (typeof data !== 'object' || data === null) return false
 
     const value = data as Record<string, unknown>
-    const validPosition = (position: unknown) =>
-        position == null
-        || (typeof position === 'number' && Number.isInteger(position) && position >= 1)
 
     return value.__pg === true
         && typeof value.runToken === 'string'
@@ -35,8 +55,9 @@ export function isPlaygroundMessage(data: unknown): data is PlaygroundMessage {
         )
         && (value.fileId == null || typeof value.fileId === 'string')
         && (value.fileName === undefined || typeof value.fileName === 'string')
-        && validPosition(value.line)
-        && validPosition(value.col)
+        && (value.line == null || isPositiveInteger(value.line))
+        && (value.col == null || isPositiveInteger(value.col))
+        && (value.related === undefined || isSourcePosition(value.related))
 }
 
 /** Serializza dati senza permettere la chiusura del tag script. */
@@ -75,9 +96,9 @@ export function buildPreviewDocument(
     }[] = []
 
     for (const file of files) {
-        // Il separatore evita che l'ultima espressione di un file
-        // si unisca involontariamente alla prima del successivo.
-        if (fullCode.length > 0) fullCode += '\n;\n'
+        // Separa le istruzioni e mantiene distinti gli intervalli
+        // anche quando uno dei file è vuoto.
+        if (ranges.length > 0) fullCode += '\n;\n'
 
         const code = file.code.replace(/\r\n?/g, '\n')
         const startLine = fullCode.split('\n').length
@@ -112,6 +133,7 @@ export function buildPreviewDocument(
 (function(){
   var runToken = ${toScriptString(runToken)};
   var files = ${toScriptString(ranges)};
+  var code = ${toScriptString(fullCode)};
   var generatedMap = null;
 
   function send(payload){
@@ -125,6 +147,7 @@ export function buildPreviewDocument(
     return Array.prototype.map.call(args, function(value){
       if(typeof value === 'string') return value;
       if(value instanceof Error) return value.stack || value.message;
+
       try {
         var json = JSON.stringify(value);
         return json === undefined ? String(value) : json;
@@ -134,14 +157,16 @@ export function buildPreviewDocument(
     }).join(' ');
   }
 
-  ['log','info','warn','error'].forEach(function(level){
+  ['log', 'info', 'warn', 'error'].forEach(function(level){
     var original = console[level];
+
     console[level] = function(){
       send({
         type: level === 'error' || level === 'warn' ? 'error' : 'log',
         phase: 'console',
         message: serialize(arguments)
       });
+
       if(original) original.apply(console, arguments);
     };
   });
@@ -149,6 +174,7 @@ export function buildPreviewDocument(
   function originalFilePosition(line, col){
     for(var i = 0; i < files.length; i++){
       var file = files[i];
+
       if(line >= file.startLine && line <= file.endLine){
         return {
           fileId: file.id,
@@ -158,6 +184,7 @@ export function buildPreviewDocument(
         };
       }
     }
+
     return null;
   }
 
@@ -253,20 +280,73 @@ export function buildPreviewDocument(
     return null;
   }
 
-  function showError(message, phase, position){
+  function findPreviousDeclaration(error, name){
+    if(!error.loc || !Babel.packages) return null;
+
+    try {
+      var ast = Babel.packages.parser.parse(code, {
+        sourceType: 'module',
+        plugins: ['jsx'],
+        errorRecovery: true
+      });
+      var types = Babel.packages.types;
+      var first = null;
+      var duplicateFound = false;
+
+      ast.program.body.forEach(function(statement){
+        // Cerca solo const e let al livello principale, anche destrutturate.
+        if(
+          statement.type !== 'VariableDeclaration'
+          || (statement.kind !== 'const' && statement.kind !== 'let')
+        ) return;
+
+        statement.declarations.forEach(function(declaration){
+          var bindings = types.getBindingIdentifiers(declaration.id, true);
+          if(!Object.prototype.hasOwnProperty.call(bindings, name)) return;
+
+          bindings[name].forEach(function(binding){
+            if(!binding.loc) return;
+
+            var start = binding.loc.start;
+
+            if(start.line === error.loc.line && start.column === error.loc.column){
+              duplicateFound = true;
+            } else if(!first && (
+              start.line < error.loc.line
+              || (start.line === error.loc.line && start.column < error.loc.column)
+            )){
+              first = start;
+            }
+          });
+        });
+      });
+
+      return duplicateFound && first
+        ? originalFilePosition(first.line, first.column + 1)
+        : null;
+    } catch(lookupError) {
+      // Se il parser non recupera l'AST, segnala solo la posizione di Babel.
+      return null;
+    }
+  }
+
+  function showError(message, phase, position, related){
     var where = position
       ? ' (' + position.fileName + ':' + position.line + ':' + position.col + ')'
+      : '';
+    var origin = related
+      ? '\\nPrima dichiarazione: ' + related.fileName + ':' + related.line + ':' + related.col
       : '';
 
     var overlay = document.getElementById('err-overlay');
     overlay.style.display = 'block';
-    overlay.textContent = 'Errore' + where + ':\\n' + message;
+    overlay.textContent = 'Errore' + where + ':\\n' + message + origin;
 
     send(Object.assign({
       type: 'error',
       phase: phase,
       message: String(message)
-    }, position || {}));
+    }, position || {}, related ? { related: related } : {}));
   }
 
   window.addEventListener('error', function(event){
@@ -282,6 +362,7 @@ export function buildPreviewDocument(
 
   window.addEventListener('unhandledrejection', function(event){
     var reason = event.reason;
+
     showError(
       'Promise non gestita: ' + (
         reason && reason.stack ? reason.stack : String(reason)
@@ -293,8 +374,9 @@ export function buildPreviewDocument(
   });
 
   var result;
+
   try {
-    result = Babel.transform(${toScriptString(fullCode)}, {
+    result = Babel.transform(code, {
       presets: ['react'],
       filename: 'playground.jsx',
       sourceFileName: 'playground.jsx',
@@ -306,12 +388,25 @@ export function buildPreviewDocument(
       ? originalFilePosition(error.loc.line, error.loc.column + 1)
       : null;
 
-    showError(error.message || String(error), 'syntax', position);
+    var message = error.message || String(error);
+    var duplicate = /Identifier '([^']+)' has already been declared/.exec(
+      message.split('\\n', 1)[0]
+    );
+    var related = position && duplicate
+      ? findPreviousDeclaration(error, duplicate[1])
+      : null;
+
+    // Per i duplicati mostra le coordinate dell'editor, non quelle concatenate.
+    showError(
+      position && duplicate ? duplicate[0] : message,
+      'syntax',
+      position,
+      related
+    );
     return;
   }
 
-  // Un vero script con sourceURL evita gli offset dipendenti dal motore
-  // JavaScript introdotti dal costruttore new Function.
+  // Un vero script con sourceURL evita gli offset di new Function.
   var script = document.createElement('script');
   script.textContent = '(function(){\\n'
     + result.code
