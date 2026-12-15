@@ -40,6 +40,7 @@ export function DocumentOutline({
     const [headings, setHeadings] = useState<OutlineHeading[]>([])
     const [search, setSearch] = useState('')
     const [searchBlocks, setSearchBlocks] = useState<SearchBlock[] | null>(null)
+    const [searchTarget, setSearchTarget] = useState<HTMLElement | null>(null)
     const [activeId, setActiveId] = useState('')
     const navigationFrame = useRef<number | null>(null)
     const navigationLockUntil = useRef(0)
@@ -104,6 +105,10 @@ export function DocumentOutline({
             setSearchBlocks(preview
                 ? Array.from(preview.children)
                     .filter((element) => element instanceof HTMLElement)
+                    .flatMap((element) => element instanceof HTMLTableElement
+                        ? Array.from(element.rows).flatMap((row) => Array.from(row.cells))
+                        : [element],
+                    )
                     .map((element) => ({
                         element,
                         text: readSearchText(element).replace(/\s+/g, ' ').trim(),
@@ -191,8 +196,16 @@ export function DocumentOutline({
         }
     }, [])
 
+    useEffect(() => {
+        if (!searchTarget || !searchBlocks?.some(({ element }) => element === searchTarget)) return
+
+        searchTarget.setAttribute('data-outline-search-target', '')
+        return () => searchTarget.removeAttribute('data-outline-search-target')
+    }, [searchTarget, searchBlocks])
+
     function navigate(element: HTMLElement, headingId?: string) {
         onNavigate()
+        setSearchTarget(headingId === undefined ? element : null)
         if (headingId) setActiveId(headingId)
 
         if (navigationFrame.current !== null) {
@@ -210,11 +223,12 @@ export function DocumentOutline({
             const body = bodyRef.current
             if (!body || !body.contains(element)) return
 
-            const top =
-                body.scrollTop +
-                element.getBoundingClientRect().top -
-                body.getBoundingClientRect().top -
-                24
+            const targetRect = element.getBoundingClientRect()
+            const bodyRect = body.getBoundingClientRect()
+            const offset = headingId === undefined
+                ? Math.max(24, (bodyRect.height - targetRect.height) / 2)
+                : 24
+            const top = body.scrollTop + targetRect.top - bodyRect.top - offset
 
             body.scrollTo({
                 top: Math.max(0, top),
@@ -235,18 +249,30 @@ export function DocumentOutline({
         ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu')
         : null
 
-    const items = pattern
+    const results = pattern
         ? (searchBlocks ?? []).flatMap(({ text, element }, index) => {
             const match = pattern.exec(text)
             if (!match) return []
 
-            const start = Math.max(0, match.index - 35)
-            const end = Math.min(text.length, match.index + match[0].length + 55)
-            const excerpt = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
+            const matchEnd = match.index + match[0].length
+            const start = Math.max(0, match.index - 25)
+            const end = Math.min(text.length, matchEnd + 35)
 
-            return [{ id: `result-${index}`, title: excerpt, element }]
+            return [{
+                id: `result-${index}`,
+                element,
+                excerpt: {
+                    before: `${start > 0 ? '…' : ''}${text.slice(start, match.index)}`,
+                    match: match[0],
+                    after: `${text.slice(matchEnd, end)}${end < text.length ? '…' : ''}`,
+                },
+            }]
         })
-        : headings
+        : []
+
+    const items = query
+        ? results
+        : headings.map((heading) => ({ ...heading, excerpt: null }))
 
     return (
         <>
@@ -257,7 +283,10 @@ export function DocumentOutline({
                     value={search}
                     placeholder="Cerca nel documento..."
                     disabled={searchBlocks === null}
-                    onChange={(event) => setSearch(event.target.value)}
+                    onChange={(event) => {
+                        setSearch(event.target.value)
+                        setSearchTarget(null)
+                    }}
                 />
             </label>
 
@@ -271,10 +300,25 @@ export function DocumentOutline({
                         <span>{title}</span>
                     </div>
 
+                    {query && (
+                        <p className="outline-search-status" role="status">
+                            {searchBlocks === null
+                                ? 'Apri l’anteprima per cercare nel documento.'
+                                : results.length === 0
+                                    ? 'Nessun risultato in questo documento.'
+                                    : results.length === 1
+                                        ? '1 risultato'
+                                        : `${results.length} risultati`}
+                        </p>
+                    )}
+
                     {items.length > 0 ? (
                         <ul className="outline-branches">
-                            {items.map(({ id, title: label, element }) => {
-                                const isActive = !query && activeId === id
+                            {items.map((item) => {
+                                const { id, element, excerpt } = item
+                                const isActive = query
+                                    ? searchTarget === element
+                                    : activeId === id
 
                                 return (
                                     <li className="outline-node" key={id}>
@@ -285,20 +329,22 @@ export function DocumentOutline({
                                                 aria-current={isActive ? 'location' : undefined}
                                                 onClick={() => navigate(element, query ? undefined : id)}
                                             >
-                                                <span>{label}</span>
+                                                <span>
+                                                    {excerpt
+                                                        ? <>{excerpt.before}<mark className="outline-search-match">{excerpt.match}</mark>{excerpt.after}</>
+                                                        : 'title' in item ? item.title : null}
+                                                </span>
                                             </button>
                                         </div>
                                     </li>
                                 )
                             })}
                         </ul>
-                    ) : (
-                        <p className="sidebar-empty" role="status">
+                    ) : !query && (
+                        <p className="sidebar-empty">
                             {searchBlocks === null
                                 ? 'Apri l’anteprima per cercare nel documento.'
-                                : query
-                                    ? 'Nessun risultato in questo documento.'
-                                    : 'Nessun titolo principale disponibile nell’anteprima.'}
+                                : 'Nessun titolo principale disponibile nell’anteprima.'}
                         </p>
                     )}
                 </div>
