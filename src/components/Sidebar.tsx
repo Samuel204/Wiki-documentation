@@ -166,7 +166,7 @@ export function Sidebar({
                     </label>
 
                     <div className="category-list">
-                        {recentFiles.length > 0 && (
+                        {!searching && recentFiles.length > 0 && (
                             <section className="recent-block">
                                 <div className="category-heading recent-heading">
                                     <ClockIcon />

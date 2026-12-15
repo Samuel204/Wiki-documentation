@@ -13,7 +13,6 @@ interface OutlineHeading {
     element: HTMLHeadingElement
 }
 
-// Tempo in cui lo scroll-spy resta sospeso dopo un click sull'indice.
 const NAVIGATION_LOCK_MS = 250
 
 export function DocumentOutline({
