@@ -6,11 +6,7 @@ import {
     type Ref,
 } from 'react'
 import { EditorState } from '@codemirror/state'
-import {
-    EditorView,
-    keymap,
-    lineNumbers,
-} from '@codemirror/view'
+import { EditorView, keymap, lineNumbers } from '@codemirror/view'
 import {
     defaultKeymap,
     history,
@@ -36,9 +32,11 @@ import {
     setPlaygroundRuntimeErrors,
     type PlaygroundEditorError,
 } from '../../lib/playgroundDiagnostics'
-import { pgScopeCompletion } from './editorScopeCompletion'
+import { createSharedCompletion, pgScopeCompletion } from './editorScopeCompletion'
+import { createObjectKeyCompletion } from './editorObjectCompletion'
 import { createGhostText } from './editorGhostText'
 import { editorTheme } from './editorTheme'
+import {createJsxCompletion} from "./editorJsxCompletion.ts";
 
 export interface CodeEditorHandle {
     getValue: () => string
@@ -53,6 +51,7 @@ interface CodeEditorProps {
     initialValue: string
     onChange: (value: string, origin: string | undefined) => void
     onRun?: () => void
+    getSharedSources?: () => readonly string[]
     ref?: Ref<CodeEditorHandle>
 }
 
@@ -60,6 +59,7 @@ export function CodeEditor({
                                initialValue,
                                onChange,
                                onRun,
+                               getSharedSources,
                                ref,
                            }: CodeEditorProps) {
     const hostRef = useRef<HTMLDivElement>(null)
@@ -67,57 +67,40 @@ export function CodeEditor({
     const initialValueRef = useRef(initialValue)
     const onChangeRef = useRef(onChange)
     const onRunRef = useRef(onRun)
+    const getSharedSourcesRef = useRef(getSharedSources)
     const programmaticRef = useRef(false)
 
     useLayoutEffect(() => {
         onChangeRef.current = onChange
         onRunRef.current = onRun
+        getSharedSourcesRef.current = getSharedSources
     })
 
     useEffect(() => {
         const host = hostRef.current
+        if (!host) return
 
-        if (!host) {
-            return
+        const readSharedSources = () => getSharedSourcesRef.current?.() ?? []
+
+        function run() {
+            onRunRef.current?.()
+            return true
         }
 
-        const ghostText = createGhostText()
-
         const runKeymap = keymap.of([
-            {
-                key: 'Ctrl-Enter',
-                run() {
-                    onRunRef.current?.()
-                    return true
-                },
-            },
-            {
-                key: 'Mod-Enter',
-                run() {
-                    onRunRef.current?.()
-                    return true
-                },
-            },
+            { key: 'Ctrl-Enter', run },
+            { key: 'Mod-Enter', run },
         ])
 
+        const updateListener = EditorView.updateListener.of((update) => {
+            if (!update.docChanged) return
 
-        const updateListener = EditorView.updateListener.of(
-            (update) => {
-                if (!update.docChanged) {
-                    return
-                }
+            onChangeRef.current(
+                update.state.doc.toString(),
+                programmaticRef.current ? 'setValue' : undefined,
+            )
+        })
 
-                const origin = programmaticRef.current
-                    ? 'setValue'
-                    : undefined
-
-                onChangeRef.current(
-                    update.state.doc.toString(),
-                    origin,
-                )
-            },
-        )
-        
         const state = EditorState.create({
             doc: initialValueRef.current,
             extensions: [
@@ -125,14 +108,19 @@ export function CodeEditor({
                 lineNumbers(),
                 editorTheme,
 
-                javascript({
-                    jsx: true,
-                    typescript: true,
-                }),
+                javascript({ jsx: true, typescript: true }),
                 tsxLanguage.data.of({ autocomplete: pgScopeCompletion }),
-                syntaxHighlighting(defaultHighlightStyle, {
-                    fallback: true,
+                tsxLanguage.data.of({
+                    autocomplete: createSharedCompletion(readSharedSources),
                 }),
+                tsxLanguage.data.of({
+                    autocomplete: createObjectKeyCompletion(readSharedSources),
+                }),
+                tsxLanguage.data.of({
+                    autocomplete: createJsxCompletion(readSharedSources),
+                }),
+
+                syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
                 playgroundDiagnostics(),
                 indentOnInput(),
                 bracketMatching(),
@@ -146,35 +134,23 @@ export function CodeEditor({
                     maxRenderedOptions: 12,
                     defaultKeymap: false,
                 }),
-
-                keymap.of(
-                    completionKeymap.filter(
-                        (binding) => binding.key !== 'Tab',
-                    ),
-                ),
-
-                ghostText,
+                keymap.of(completionKeymap.filter((binding) => binding.key !== 'Tab')),
+                createGhostText(),
 
                 keymap.of(closeBracketsKeymap),
                 keymap.of(defaultKeymap),
                 keymap.of([indentWithTab]),
                 runKeymap,
-
                 updateListener,
             ],
         })
 
-        const view = new EditorView({
-            state,
-            parent: host,
-        })
-
+        const view = new EditorView({ state, parent: host })
         viewRef.current = view
 
         const resizeObserver = new ResizeObserver(() => {
             view.requestMeasure()
         })
-
         resizeObserver.observe(host)
 
         return () => {
@@ -184,60 +160,36 @@ export function CodeEditor({
         }
     }, [])
 
-    useImperativeHandle(
-        ref,
-        () => ({
-            getValue: () =>
-                viewRef.current?.state.doc.toString() ?? '',
+    useImperativeHandle(ref, () => ({
+        getValue: () => viewRef.current?.state.doc.toString() ?? '',
 
-            setValue: (value) => {
-                const view = viewRef.current
+        setValue: (value) => {
+            const view = viewRef.current
+            if (!view || view.state.doc.toString() === value) return
 
-                if (!view || view.state.doc.toString() === value) {
-                    return
-                }
+            programmaticRef.current = true
+            try {
+                view.dispatch({
+                    changes: { from: 0, to: view.state.doc.length, insert: value },
+                })
+            } finally {
+                programmaticRef.current = false
+            }
+        },
 
-                programmaticRef.current = true
+        focus: () => viewRef.current?.focus(),
+        refresh: () => viewRef.current?.requestMeasure(),
 
-                try {
-                    view.dispatch({
-                        changes: {
-                            from: 0,
-                            to: view.state.doc.length,
-                            insert: value,
-                        },
-                    })
-                } finally {
-                    programmaticRef.current = false
-                }
-            },
+        setRuntimeErrors: (errors) => {
+            const view = viewRef.current
+            if (view) setPlaygroundRuntimeErrors(view, errors)
+        },
 
-            focus: () => {
-                viewRef.current?.focus()
-            },
-
-            refresh: () => {
-                viewRef.current?.requestMeasure()
-            },
-
-            setRuntimeErrors: (errors) => {
-                const view = viewRef.current
-
-                if (view) {
-                    setPlaygroundRuntimeErrors(view, errors)
-                }
-            },
-
-            clearRuntimeErrors: () => {
-                const view = viewRef.current
-
-                if (view) {
-                    setPlaygroundRuntimeErrors(view, [])
-                }
-            },
-        }),
-        [],
-    )
+        clearRuntimeErrors: () => {
+            const view = viewRef.current
+            if (view) setPlaygroundRuntimeErrors(view, [])
+        },
+    }), [])
 
     return <div ref={hostRef} className="playground-editor-host" />
 }

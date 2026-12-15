@@ -490,11 +490,16 @@ export function PlaygroundPanel({ code, extraFiles, onChange, onExtraFilesChange
                         </button>
                     </div>
 
-                    {/* ---- Editor App.tsx ---- */}
                     <div style={{ display: activeTabId === null ? 'contents' : 'none' }}>
                         <CodeEditor
                             ref={editorRef}
                             initialValue={code}
+                            getSharedSources={() =>
+                                extraFilesRef.current.map(
+                                    (file) => extraEditorsRef.current.get(file.id)?.getValue()
+                                        ?? file.code,
+                                )
+                            }
                             onChange={handleEditorChange}
                             onRun={toggleExecution}
                         />

@@ -3,14 +3,18 @@ import { createPortal, flushSync } from 'react-dom'
 import { createRoot, hydrateRoot } from 'react-dom/client'
 import {
     completionPath,
+    localCompletionSource,
     scopeCompletionSource,
+    tsxLanguage,
 } from '@codemirror/lang-javascript'
 import {
+    CompletionContext,
     ifNotIn,
     type Completion,
-    type CompletionContext,
     type CompletionResult,
 } from '@codemirror/autocomplete'
+import { ensureSyntaxTree } from '@codemirror/language'
+import { EditorState } from '@codemirror/state'
 
 const reactApi = Object.fromEntries(
     Object.entries(React).filter(
@@ -18,19 +22,16 @@ const reactApi = Object.fromEntries(
     ),
 )
 
-// Stessi nodi usati internamente da @codemirror/lang-javascript per
-// sopprimere i propri suggerimenti (stringhe, commenti, testo JSX, ecc.).
 const DONT_COMPLETE = [
     'TemplateString', 'String', 'RegExp',
     'LineComment', 'BlockComment',
     'VariableDefinition', 'TypeDefinition', 'Label',
-    'PropertyDefinition', 'PropertyName',
+    'PropertyDefinition',
     'PrivatePropertyDefinition', 'PrivatePropertyName',
     'JSXText', 'JSXAttributeValue',
 ]
 
-/** Membri più usati, mostrati per primi dopo `oggetto.` */
-const PRIORITY: Record<string, readonly string[]> = {
+const PRIORITY: Readonly<Record<string, readonly string[]>> = {
     '': [
         'document', 'console', 'window', 'React', 'ReactDOM',
         'Math', 'JSON', 'Array', 'Object', 'Promise', 'fetch',
@@ -50,7 +51,10 @@ const PRIORITY: Record<string, readonly string[]> = {
         'requestAnimationFrame', 'innerWidth', 'innerHeight',
         'alert', 'confirm', 'prompt',
     ],
-    console: ['log', 'error', 'warn', 'info', 'table', 'clear', 'group', 'groupEnd', 'time', 'timeEnd'],
+    console: [
+        'log', 'error', 'warn', 'info', 'table', 'clear',
+        'group', 'groupEnd', 'time', 'timeEnd',
+    ],
     React: [
         'useState', 'useEffect', 'useRef', 'useMemo', 'useCallback',
         'useContext', 'useReducer', 'useLayoutEffect',
@@ -64,39 +68,30 @@ const PRIORITY: Record<string, readonly string[]> = {
     Promise: ['all', 'allSettled', 'race', 'any', 'resolve', 'reject'],
 }
 
-/** Proprietà interne o rumorose da non mostrare mai. */
-function isHidden(label: string): boolean {
-    return label.startsWith('_') || label === 'constructor'
-}
-
-/** Proprietà poco utili: restano disponibili ma in fondo alla lista. */
-function isNoisy(label: string): boolean {
-    return /^on[a-z]/.test(label)          // onclick, onabort, ...
-        || /^[A-Z][A-Z0-9_]+$/.test(label) // ELEMENT_NODE, ...
-        || /^webkit/i.test(label)
-}
-
 function refine(
     result: CompletionResult | null,
     objectName: string,
 ): CompletionResult | null {
     if (!result) return null
 
-    const priority = PRIORITY[objectName] ?? []
+    const priority = Object.hasOwn(PRIORITY, objectName)
+        ? PRIORITY[objectName] ?? []
+        : []
 
     const options = result.options
-        .filter((option) => !isHidden(option.label))
+        .filter(({ label }) => !label.startsWith('_') && label !== 'constructor')
         .map((option): Completion => {
             const index = priority.indexOf(option.label)
+            if (index >= 0) return { ...option, boost: 90 - index }
 
-            if (index >= 0) {
-                return { ...option, boost: 90 - index }
-            }
+            const noisy = /^on[a-z]/.test(option.label)
+                || /^[A-Z][A-Z0-9_]+$/.test(option.label)
+                || /^webkit/i.test(option.label)
 
-            return { ...option, boost: isNoisy(option.label) ? -90 : (option.boost ?? 0) }
+            return { ...option, boost: noisy ? -90 : (option.boost ?? 0) }
         })
 
-    return options.length > 0 ? { ...result, options } : null
+    return options.length ? { ...result, options } : null
 }
 
 const scopeSource = scopeCompletionSource({
@@ -122,14 +117,56 @@ const scopeSource = scopeCompletionSource({
     ReactDOM: { createRoot, hydrateRoot, createPortal, flushSync },
 })
 
-function smartScopeSource(context: CompletionContext) {
-    const path = completionPath(context)
-    const objectName = path?.path.join('.') ?? ''
+export const pgScopeCompletion = ifNotIn(DONT_COMPLETE, (context) => {
+    const objectName = completionPath(context)?.path.join('.') ?? ''
     const result = scopeSource(context)
 
     return result instanceof Promise
         ? result.then((value) => refine(value, objectName))
         : refine(result, objectName)
-}
+})
 
-export const pgScopeCompletion = ifNotIn(DONT_COMPLETE, smartScopeSource)
+export function createSharedCompletion(getSources: () => readonly string[]) {
+    const cache = new Map<string, readonly Completion[]>()
+
+    return ifNotIn(DONT_COMPLETE, (context) => {
+        const target = completionPath(context)
+        if (!target?.name || target.path.length > 0) return null
+
+        const sources = new Set(getSources())
+        for (const source of cache.keys()) {
+            if (!sources.has(source)) cache.delete(source)
+        }
+
+        const seen = new Set(
+            localCompletionSource(context)?.options.map(({ label }) => label),
+        )
+        const options: Completion[] = []
+
+        for (const source of sources) {
+            let names = cache.get(source)
+            if (!names) {
+                const state = EditorState.create({
+                    doc: `${source}\n;\n__pg_probe__`,
+                    extensions: [tsxLanguage],
+                })
+                if (!ensureSyntaxTree(state, state.doc.length, 30)) continue
+
+                names = localCompletionSource(
+                    new CompletionContext(state, state.doc.length, true),
+                )?.options ?? []
+                cache.set(source, names)
+            }
+
+            for (const option of names) {
+                if (seen.has(option.label)) continue
+                seen.add(option.label)
+                options.push({ ...option, detail: 'altra scheda' })
+            }
+        }
+
+        return options.length
+            ? { from: context.pos - target.name.length, options }
+            : null
+    })
+}
