@@ -13,6 +13,23 @@ interface OutlineHeading {
     element: HTMLHeadingElement
 }
 
+interface SearchBlock {
+    text: string
+    element: HTMLElement
+}
+
+function readSearchText(node: Node): string {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? ''
+    if (!(node instanceof Element)) return ''
+    if (node.matches('.code-example-header, [hidden], script, style, svg')) return ''
+
+    const text = Array.from(node.childNodes, readSearchText).join('')
+    return node.matches('br, p, li, tr, td, th, div, .code-line')
+        ? ` ${text} `
+        : text
+}
+
+// Tempo in cui lo scroll-spy resta sospeso dopo un click sull'indice.
 const NAVIGATION_LOCK_MS = 250
 
 export function DocumentOutline({
@@ -21,6 +38,8 @@ export function DocumentOutline({
                                     onNavigate,
                                 }: DocumentOutlineProps) {
     const [headings, setHeadings] = useState<OutlineHeading[]>([])
+    const [search, setSearch] = useState('')
+    const [searchBlocks, setSearchBlocks] = useState<SearchBlock[] | null>(null)
     const [activeId, setActiveId] = useState('')
     const navigationFrame = useRef<number | null>(null)
     const navigationLockUntil = useRef(0)
@@ -80,6 +99,18 @@ export function DocumentOutline({
             if (!body) {
                 return
             }
+
+            const preview = body.querySelector('.document-content')
+            setSearchBlocks(preview
+                ? Array.from(preview.children)
+                    .filter((element) => element instanceof HTMLElement)
+                    .map((element) => ({
+                        element,
+                        text: readSearchText(element).replace(/\s+/g, ' ').trim(),
+                    }))
+                    .filter(({ text }) => text.length > 0)
+                : null,
+            )
 
             const candidates = Array.from(
                 body.querySelectorAll<HTMLHeadingElement>(
@@ -160,9 +191,9 @@ export function DocumentOutline({
         }
     }, [])
 
-    function navigate(heading: OutlineHeading) {
+    function navigate(element: HTMLElement, headingId?: string) {
         onNavigate()
-        setActiveId(heading.id)
+        if (headingId) setActiveId(headingId)
 
         if (navigationFrame.current !== null) {
             window.cancelAnimationFrame(navigationFrame.current)
@@ -172,72 +203,106 @@ export function DocumentOutline({
         navigationFrame.current = window.requestAnimationFrame(() => {
             navigationFrame.current = null
 
-            // Imposta il lock qui, fuori dal render path.
-            navigationLockUntil.current = performance.now() + NAVIGATION_LOCK_MS
+            if (headingId) {
+                navigationLockUntil.current = performance.now() + NAVIGATION_LOCK_MS
+            }
 
             const body = bodyRef.current
-
-            if (!body || !body.contains(heading.element)) {
-                return
-            }
+            if (!body || !body.contains(element)) return
 
             const top =
                 body.scrollTop +
-                heading.element.getBoundingClientRect().top -
+                element.getBoundingClientRect().top -
                 body.getBoundingClientRect().top -
                 24
 
             body.scrollTo({
                 top: Math.max(0, top),
-                behavior: window.matchMedia(
-                    '(prefers-reduced-motion: reduce)',
-                ).matches
+                behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
                     ? 'instant'
                     : 'smooth',
             })
 
-            heading.element.setAttribute('tabindex', '-1')
-            heading.element.focus({ preventScroll: true })
+            if (!element.hasAttribute('tabindex')) {
+                element.setAttribute('tabindex', '-1')
+            }
+            element.focus({ preventScroll: true })
         })
     }
 
-    return (
-        <nav className="document-outline" aria-label="Indice del documento">
-            <div className="outline-document" title={title}>
-                <FileIcon />
-                <span>{title}</span>
-            </div>
+    const query = search.trim().replace(/\s+/g, ' ')
+    const pattern = query
+        ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu')
+        : null
 
-            {headings.length ? (
-                <ul className="outline-branches">
-                    {headings.map((heading) => (
-                        <li className="outline-node" key={heading.id}>
-                            <div
-                                className={`outline-row ${
-                                    activeId === heading.id ? 'active' : ''
-                                }`}
-                            >
-                                <button
-                                    className="outline-link"
-                                    type="button"
-                                    aria-current={
-                                        activeId === heading.id
-                                            ? 'location'
-                                            : undefined
-                                    }
-                                    onClick={() => navigate(heading)}
-                                >
-                                    <span>{heading.title}</span>
-                                </button>
-                            </div>
-                        </li>
-                    ))}
-                </ul>
-            ) : (
-                <p className="sidebar-empty">
-                    Nessun titolo principale disponibile nell'anteprima.
-                </p>
-            )}
-        </nav>
+    const items = pattern
+        ? (searchBlocks ?? []).flatMap(({ text, element }, index) => {
+            const match = pattern.exec(text)
+            if (!match) return []
+
+            const start = Math.max(0, match.index - 35)
+            const end = Math.min(text.length, match.index + match[0].length + 55)
+            const excerpt = `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
+
+            return [{ id: `result-${index}`, title: excerpt, element }]
+        })
+        : headings
+
+    return (
+        <>
+            <label className="search-field">
+                <span className="sr-only">Cerca nel documento</span>
+                <input
+                    type="search"
+                    value={search}
+                    placeholder="Cerca nel documento..."
+                    disabled={searchBlocks === null}
+                    onChange={(event) => setSearch(event.target.value)}
+                />
+            </label>
+
+            <nav
+                className="outline-container"
+                aria-label={query ? 'Risultati nel documento' : 'Indice del documento'}
+            >
+                <div className="document-outline">
+                    <div className="outline-document" title={title}>
+                        <FileIcon />
+                        <span>{title}</span>
+                    </div>
+
+                    {items.length > 0 ? (
+                        <ul className="outline-branches">
+                            {items.map(({ id, title: label, element }) => {
+                                const isActive = !query && activeId === id
+
+                                return (
+                                    <li className="outline-node" key={id}>
+                                        <div className={`outline-row${isActive ? ' active' : ''}`}>
+                                            <button
+                                                className="outline-link"
+                                                type="button"
+                                                aria-current={isActive ? 'location' : undefined}
+                                                onClick={() => navigate(element, query ? undefined : id)}
+                                            >
+                                                <span>{label}</span>
+                                            </button>
+                                        </div>
+                                    </li>
+                                )
+                            })}
+                        </ul>
+                    ) : (
+                        <p className="sidebar-empty" role="status">
+                            {searchBlocks === null
+                                ? 'Apri l’anteprima per cercare nel documento.'
+                                : query
+                                    ? 'Nessun risultato in questo documento.'
+                                    : 'Nessun titolo principale disponibile nell’anteprima.'}
+                        </p>
+                    )}
+                </div>
+            </nav>
+        </>
     )
 }

@@ -264,9 +264,7 @@ export function Sidebar({
                     className="sidebar-tabpanel outline-tabpanel"
                     hidden={view !== 'outline'}
                 >
-                    <div className="outline-container">
-                        {outline}
-                    </div>
+                    {outline}
                 </div>
 
                 {/* ── Footer admin ── */}
