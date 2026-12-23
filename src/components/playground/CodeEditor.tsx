@@ -13,7 +13,7 @@ import {
     historyKeymap,
     indentWithTab,
 } from '@codemirror/commands'
-import { javascript, tsxLanguage } from '@codemirror/lang-javascript'
+import { javascript } from '@codemirror/lang-javascript'
 import { oneDark } from '@codemirror/theme-one-dark'
 import {
     autocompletion,
@@ -32,12 +32,9 @@ import {
     setPlaygroundRuntimeErrors,
     type PlaygroundEditorError,
 } from '../../lib/playgroundDiagnostics'
-import { createSharedCompletion, pgScopeCompletion } from './editorScopeCompletion'
-import { createObjectKeyCompletion } from './editorObjectCompletion'
 import { createGhostText } from './editorGhostText'
 import { editorTheme } from './editorTheme'
-import {createJsxCompletion} from "./editorJsxCompletion.ts";
-import {createMemberCompletion} from "./editorMemberCompletion.ts";
+import {createTypeScriptCompletion} from "./editorTypeScriptCompletion.ts";
 
 export interface CodeEditorHandle {
     getValue: () => string
@@ -82,6 +79,7 @@ export function CodeEditor({
         if (!host) return
 
         const readSharedSources = () => getSharedSourcesRef.current?.() ?? []
+        const tsCompletion = createTypeScriptCompletion(readSharedSources)
 
         function run() {
             onRunRef.current?.()
@@ -110,17 +108,7 @@ export function CodeEditor({
                 editorTheme,
 
                 javascript({ jsx: true, typescript: true }),
-                tsxLanguage.data.of({ autocomplete: pgScopeCompletion }),
-                tsxLanguage.data.of({ autocomplete: createMemberCompletion() }),
-                tsxLanguage.data.of({
-                    autocomplete: createSharedCompletion(readSharedSources),
-                }),
-                tsxLanguage.data.of({
-                    autocomplete: createObjectKeyCompletion(readSharedSources),
-                }),
-                tsxLanguage.data.of({
-                    autocomplete: createJsxCompletion(readSharedSources),
-                }),
+                tsCompletion.extension,
 
                 syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
                 playgroundDiagnostics(),
@@ -135,6 +123,7 @@ export function CodeEditor({
                     activateOnTyping: true,
                     maxRenderedOptions: 12,
                     defaultKeymap: false,
+                    override: [tsCompletion.source],
                 }),
                 keymap.of(completionKeymap.filter((binding) => binding.key !== 'Tab')),
                 createGhostText(),
@@ -158,6 +147,7 @@ export function CodeEditor({
         return () => {
             resizeObserver.disconnect()
             view.destroy()
+            tsCompletion.destroy()
             viewRef.current = null
         }
     }, [])
