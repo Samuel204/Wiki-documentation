@@ -37,6 +37,7 @@ import { createObjectKeyCompletion } from './editorObjectCompletion'
 import { createGhostText } from './editorGhostText'
 import { editorTheme } from './editorTheme'
 import {createJsxCompletion} from "./editorJsxCompletion.ts";
+import {createMemberCompletion} from "./editorMemberCompletion.ts";
 
 export interface CodeEditorHandle {
     getValue: () => string
@@ -110,6 +111,7 @@ export function CodeEditor({
 
                 javascript({ jsx: true, typescript: true }),
                 tsxLanguage.data.of({ autocomplete: pgScopeCompletion }),
+                tsxLanguage.data.of({ autocomplete: createMemberCompletion() }),
                 tsxLanguage.data.of({
                     autocomplete: createSharedCompletion(readSharedSources),
                 }),
